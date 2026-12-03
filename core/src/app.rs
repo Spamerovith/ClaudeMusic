@@ -115,6 +115,12 @@ pub struct App {
     pub moving: bool,
     /// высота нижних стеклянных панелей, под которые уходят списки
     pub under: f32,
+    /// касание поймало катящийся список и не должно нажимать
+    pub caught: bool,
+    /// позиция последнего прокручиваемого списка
+    pub scrolled: f32,
+    /// скорость свайпа между разделами, точек в секунду
+    pub fling: f32,
     pub cache: Option<(u64, String, Vec<usize>)>,
 
     pub playing: bool,
@@ -171,6 +177,9 @@ impl App {
             back_side: 1.0,
             moving: false,
             under: 0.0,
+            caught: false,
+            scrolled: 0.0,
+            fling: 0.0,
             cache: None,
             playing: false,
             loaded: false,

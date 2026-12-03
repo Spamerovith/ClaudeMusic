@@ -1,5 +1,6 @@
 //! Экран «Сейчас играет», нижние панели и всплывающие подсказки.
 use super::screens::{equalizer, ROW};
+use super::kinetic::{self, Setup};
 use super::*;
 use crate::app::{Page, Sheet};
 use crate::model::{time, Filter, Sort};
@@ -224,11 +225,10 @@ fn player(app: &mut App, ui: &mut Ui, th: &Theme, r: Rect) {
 
 fn queue(app: &mut App, ui: &mut Ui, th: &Theme) {
     let n = app.store.queue.len();
-    let mut s = ScrollArea::vertical().id_salt("queue").auto_shrink(false).scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden);
-    if ui.data_mut(|d| d.remove_temp::<bool>(Id::new("queue_jump"))).is_some() {
-        s = s.vertical_scroll_offset(app.store.index.saturating_sub(1) as f32 * ROW);
-    }
-    s.show_rows(ui, ROW, n, |ui, range| {
+    let jump = ui.data_mut(|d| d.remove_temp::<bool>(Id::new("queue_jump"))).is_some();
+    let set = jump.then(|| app.store.index.saturating_sub(1) as f32 * ROW);
+    let setup = Setup { limit: f32::INFINITY, set, exclude: None };
+    kinetic::list(app, ui, "queue", setup, |app, ui, scroll| scroll.show_rows(ui, ROW, n, |ui, range| {
         for i in range {
             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
             let Some(t) = app.store.queue.get(i).and_then(|id| app.lib.get(*id)).cloned() else { continue };
@@ -248,11 +248,11 @@ fn queue(app: &mut App, ui: &mut Ui, th: &Theme) {
                 app.unqueue(i);
                 continue;
             }
-            if resp.clicked() {
+            if resp.clicked() && !app.caught {
                 app.jump(i);
             }
         }
-    });
+    }));
 }
 
 fn goto_artist(app: &mut App, id: i64) {

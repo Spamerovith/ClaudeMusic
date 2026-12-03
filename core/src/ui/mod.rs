@@ -1,5 +1,6 @@
 //! Тема, значки и общие виджеты. Всё рисуется вручную.
 pub mod glass;
+mod kinetic;
 mod overlays;
 mod screens;
 #[cfg(test)]

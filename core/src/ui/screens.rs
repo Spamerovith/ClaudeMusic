@@ -1,4 +1,5 @@
 //! Основные экраны: шапка, списки, мини-плеер и нижняя панель.
+use super::kinetic::{self, Setup};
 use super::*;
 use crate::app::{unix_now, Access, Page, Sheet, Tab};
 use crate::model::{norm, plural, time, Filter, Sort};
@@ -235,9 +236,13 @@ fn swipe(app: &mut App, ui: &Ui, body: Rect) -> Option<f32> {
             egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, .. } => {
                 if let Some(t) = touch.take() {
                     let dx = pos.x - t.origin.x;
-                    let flick = now - t.time < 0.3 && dx.abs() > 40.0;
-                    if t.axis == 1 && (dx.abs() > body.width() * 0.28 || flick) {
-                        turn(app, if dx < 0.0 { 1 } else { -1 });
+                    let speed = dx / ((now - t.time) as f32).max(0.05);
+                    // куда палец «долетел бы» по инерции
+                    let reach = dx + speed * 0.16;
+                    if t.axis == 1 && dx.abs() > 30.0 && reach.abs() > body.width() * 0.34 {
+                        if turn(app, if dx < 0.0 { 1 } else { -1 }) {
+                            app.fling = speed.abs();
+                        }
                     }
                     drag = None;
                 }
@@ -298,6 +303,7 @@ struct Scene {
     shot: Arc<Vec<ClippedShape>>,
     old: Arc<Vec<ClippedShape>>,
     start: f64,
+    length: f64,
     /// куда уезжает старый экран: 1 вправо, -1 влево
     side: f32,
     forward: bool,
@@ -317,6 +323,8 @@ fn screen(app: &mut App, ui: &mut Ui, th: &Theme, head: Rect, body: Rect) {
         if !s.key.is_empty() {
             s.old = s.shot.clone();
             s.start = now;
+            // быстрый бросок — быстрый переход
+            s.length = (MOVE - std::mem::take(&mut app.fling) as f64 / 11000.0).max(0.27);
             s.forward = place > s.place;
             s.side = if s.forward { -1.0 } else { app.back_side };
         }
@@ -325,7 +333,7 @@ fn screen(app: &mut App, ui: &mut Ui, th: &Theme, head: Rect, body: Rect) {
         app.back_side = 1.0;
         jump(ui.ctx(), id.with("x"), 0.0);
     }
-    let p = if s.old.is_empty() { 1.0 } else { ((now - s.start) / MOVE).clamp(0.0, 1.0) as f32 };
+    let p = if s.old.is_empty() { 1.0 } else { ((now - s.start) / s.length.max(0.1)).clamp(0.0, 1.0) as f32 };
     let ease = 1.0 - (1.0 - p).powi(3);
     app.moving = p < 1.0;
 
@@ -532,24 +540,25 @@ fn tracks(app: &mut App, ui: &mut Ui, th: &Theme, filterable: bool) {
 fn rows(app: &mut App, ui: &mut Ui, th: &Theme, list: &[usize]) {
     let view = ui.available_rect_before_wrap();
     let drag_id = ui.id().with("fast");
-    let mut scroll = ScrollArea::vertical().id_salt("rows").auto_shrink(false).scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden);
-    if let Some(y) = ui.data_mut(|d| d.remove_temp::<f32>(drag_id)) {
-        scroll = scroll.vertical_scroll_offset(y);
-    } else if app.scroll_to_top {
-        scroll = scroll.vertical_scroll_offset(0.0);
+    let mut set = ui.data_mut(|d| d.remove_temp::<f32>(drag_id));
+    if set.is_none() && app.scroll_to_top {
+        set = Some(0.0);
     }
     app.scroll_to_top = false;
     let n = list.len();
     let spare = (app.under / ROW).ceil() as usize;
-    let out = scroll.show_rows(ui, ROW, n + 1 + spare, |ui, range| {
-        for i in range {
-            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
-            if i < n {
-                row(app, ui, th, list, i, r, resp);
-            } else if i == n {
-                label(ui.painter(), pos2(r.center().x, r.top() + 20.0), Align2::CENTER_CENTER, r.width(), &total(app, list), 12.5, th.dim);
+    let setup = Setup { limit: view.bottom() - app.under, set, exclude: ui.data(|d| d.get_temp(drag_id.with("thumb"))) };
+    let out = kinetic::list(app, ui, "rows", setup, |app, ui, scroll| {
+        scroll.show_rows(ui, ROW, n + 1 + spare, |ui, range| {
+            for i in range {
+                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+                if i < n {
+                    row(app, ui, th, list, i, r, resp);
+                } else if i == n {
+                    label(ui.painter(), pos2(r.center().x, r.top() + 20.0), Align2::CENTER_CENTER, r.width(), &total(app, list), 12.5, th.dim);
+                }
             }
-        }
+        })
     });
     // Быстрая прокрутка за ползунок справа
     let max = out.content_size.y - view.height();
@@ -571,6 +580,10 @@ fn rows(app: &mut App, ui: &mut Ui, th: &Theme, list: &[usize]) {
     let dragging = ui.ctx().is_being_dragged(drag_id);
     let show = dragging || now - last < 1.2;
     let a = ui.ctx().animate_bool_with_time(drag_id.with("a"), show, 0.2);
+    ui.data_mut(|d| match show {
+        true => d.insert_temp(drag_id.with("thumb"), thumb.expand2(vec2(10.0, 4.0))),
+        false => d.remove::<Rect>(drag_id.with("thumb")),
+    });
     if show {
         let r = ui.interact(thumb.expand2(vec2(10.0, 4.0)), drag_id, Sense::drag());
         if r.dragged() {
@@ -639,7 +652,7 @@ fn row(app: &mut App, ui: &mut Ui, th: &Theme, list: &[usize], i: usize, r: Rect
     let more = button(ui, pos2(r.right() - 28.0, r.center().y), 40.0, Icon::More, 19.0, th.dim, ("more", i));
     if more.clicked() || resp.long_touched() || resp.secondary_clicked() {
         app.sheet = Some(Sheet::Menu(t.id));
-    } else if resp.clicked() {
+    } else if resp.clicked() && !app.caught {
         if current {
             app.now_open = true;
         } else {
@@ -681,6 +694,10 @@ fn page_head(app: &mut App, ui: &mut Ui, th: &Theme) {
     label(ui.painter(), pos2(x, r.center().y + 18.0), Align2::LEFT_CENTER, r.right() - x - 16.0, &sub, 14.0, th.dim);
 }
 
+fn main_list(app: &App, ui: &Ui) -> Setup {
+    Setup { limit: ui.available_rect_before_wrap().bottom() - app.under, set: None, exclude: None }
+}
+
 fn albums(app: &mut App, ui: &mut Ui, th: &Theme) {
     let n = app.lib.albums.len();
     if n == 0 {
@@ -690,7 +707,8 @@ fn albums(app: &mut App, ui: &mut Ui, th: &Theme) {
     let cols = ((width / 180.0) as usize).max(2);
     let cell = (width - 16.0) / cols as f32;
     let h = cell + 46.0;
-    ScrollArea::vertical().auto_shrink(false).scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden).show_rows(ui, h, n.div_ceil(cols) + 1, |ui, range| {
+    let setup = main_list(app, ui);
+    kinetic::list(app, ui, "albums", setup, |app, ui, scroll| scroll.show_rows(ui, h, n.div_ceil(cols) + 1, |ui, range| {
         for line in range {
             let (r, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
             for c in 0..cols {
@@ -705,12 +723,12 @@ fn albums(app: &mut App, ui: &mut Ui, th: &Theme) {
                 let y = b.top() + b.width() + 8.0;
                 label(ui.painter(), pos2(b.left() + 2.0, y), Align2::LEFT_TOP, b.width() - 4.0, &name, 14.5, th.text);
                 label(ui.painter(), pos2(b.left() + 2.0, y + 20.0), Align2::LEFT_TOP, b.width() - 4.0, &sub, 12.0, th.dim);
-                if resp.clicked() {
+                if resp.clicked() && !app.caught {
                     app.pages.push(Page::Album(i));
                 }
             }
         }
-    });
+    }));
 }
 
 /// Строка-ссылка: значок или буква, заголовок, подпись.
@@ -736,7 +754,9 @@ fn artists(app: &mut App, ui: &mut Ui, th: &Theme) {
     if n == 0 {
         return empty(ui, th, Icon::Person, "Исполнителей нет", "Они появятся вместе с музыкой");
     }
-    ScrollArea::vertical().auto_shrink(false).scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden).show_rows(ui, ROW, n + (app.under / ROW).ceil() as usize, |ui, range| {
+    let setup = main_list(app, ui);
+    let total = n + (app.under / ROW).ceil() as usize;
+    kinetic::list(app, ui, "artists", setup, |app, ui, scroll| scroll.show_rows(ui, ROW, total, |ui, range| {
         for i in range.start..range.end.min(n) {
             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
             let g = &app.lib.artists[i];
@@ -744,15 +764,16 @@ fn artists(app: &mut App, ui: &mut Ui, th: &Theme) {
             let tint = mix(super::gradient_for(i as i64 + 7).0, Color32::WHITE, 0.45);
             link(ui, th, r, &resp, Err(&ch), tint, &g.name, &g.sub);
             icon(ui.painter(), Icon::Right, pos2(r.right() - 28.0, r.center().y), 18.0, th.dim);
-            if resp.clicked() {
+            if resp.clicked() && !app.caught {
                 app.pages.push(Page::Artist(i));
             }
         }
-    });
+    }));
 }
 
 fn playlists(app: &mut App, ui: &mut Ui, th: &Theme) {
-    ScrollArea::vertical().auto_shrink(false).scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+    let setup = main_list(app, ui);
+    kinetic::list(app, ui, "playlists", setup, |app, ui, scroll| scroll.show(ui, |ui| {
         let w = ui.available_width();
         let smart = [
             (Page::Added, Icon::Plus, "Недавно добавленные", "Новое в фонотеке".to_string()),
@@ -762,7 +783,7 @@ fn playlists(app: &mut App, ui: &mut Ui, th: &Theme) {
         for (page, ic, name, sub) in smart {
             let (r, resp) = ui.allocate_exact_size(vec2(w, ROW), Sense::click());
             link(ui, th, r, &resp, Ok(ic), th.accent, name, &sub);
-            if resp.clicked() {
+            if resp.clicked() && !app.caught {
                 app.pages.push(page);
             }
         }
@@ -778,7 +799,7 @@ fn playlists(app: &mut App, ui: &mut Ui, th: &Theme) {
             link(ui, th, r, &resp, Ok(Icon::List), th.text, &p.name, &sub);
             if button(ui, pos2(r.right() - 28.0, r.center().y), 40.0, Icon::More, 19.0, th.dim, ("pl", i)).clicked() || resp.long_touched() {
                 app.sheet = Some(Sheet::PlaylistMenu(i));
-            } else if resp.clicked() {
+            } else if resp.clicked() && !app.caught {
                 app.pages.push(Page::Playlist(i));
             }
         }
@@ -787,7 +808,7 @@ fn playlists(app: &mut App, ui: &mut Ui, th: &Theme) {
             label(ui.painter(), r.center(), Align2::CENTER_CENTER, w - 30.0, "Нажмите «+», чтобы создать первый", 13.0, th.dim);
         }
         ui.add_space(app.under);
-    });
+    }));
 }
 
 fn mini(app: &mut App, ui: &mut Ui, th: &Theme, r: Rect) {

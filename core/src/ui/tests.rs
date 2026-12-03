@@ -65,3 +65,44 @@ fn back_is_animated() {
     frame(&mut app, &ctx, 1.0, vec![]);
     assert!(!app.moving, "переход заканчивается");
 }
+
+#[test]
+fn inertia() {
+    let mut app = App::new(Default::default());
+    app.set_library((1..=200).map(|i| Track::parse(&format!("{i}\tt{i:03}\ta\tb\t1\t200000\t0\t0\tm\tmp3\t0\t0")).unwrap()).collect());
+    let ctx = egui::Context::default();
+    let button = |pos, pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    let mut t = 0.0;
+    let mut step = |app: &mut App, e: Vec<Event>| {
+        t += 0.016;
+        frame(app, &ctx, t, e);
+    };
+    step(&mut app, vec![]);
+    step(&mut app, vec![]);
+    step(&mut app, vec![Event::PointerMoved(pos2(200.0, 600.0)), button(pos2(200.0, 600.0), true)]);
+    for i in 1..=5 {
+        step(&mut app, vec![Event::PointerMoved(pos2(200.0, 600.0 - 40.0 * i as f32))]);
+    }
+    step(&mut app, vec![button(pos2(200.0, 400.0), false), Event::PointerGone]);
+    let released = app.scrolled;
+    assert!(released > 150.0, "список едет за пальцем: {released}");
+    for _ in 0..20 {
+        step(&mut app, vec![]);
+    }
+    let gliding = app.scrolled;
+    assert!(gliding > released + 300.0, "после броска катится дальше: {released} -> {gliding}");
+    // касание на лету останавливает и не запускает трек
+    step(&mut app, vec![Event::PointerMoved(pos2(200.0, 400.0)), button(pos2(200.0, 400.0), true)]);
+    step(&mut app, vec![button(pos2(200.0, 400.0), false), Event::PointerGone]);
+    let stopped = app.scrolled;
+    for _ in 0..10 {
+        step(&mut app, vec![]);
+    }
+    assert!((app.scrolled - stopped).abs() < 1.0, "остановился");
+    assert!(app.current_id().is_none(), "касание на лету не нажимает");
+    // обычное касание после остановки запускает трек
+    step(&mut app, vec![Event::PointerMoved(pos2(200.0, 400.0)), button(pos2(200.0, 400.0), true)]);
+    step(&mut app, vec![button(pos2(200.0, 400.0), false), Event::PointerGone]);
+    step(&mut app, vec![]);
+    assert!(app.current_id().is_some());
+}

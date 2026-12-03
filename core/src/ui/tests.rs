@@ -1,0 +1,49 @@
+use crate::app::{App, Page, Tab};
+use crate::model::Track;
+use egui::{pos2, Event, Pos2, RawInput, Rect};
+
+fn frame(app: &mut App, ctx: &egui::Context, time: f64, events: Vec<Event>) {
+    let raw = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(390.0, 800.0))),
+        time: Some(time),
+        events,
+        ..Default::default()
+    };
+    let _ = ctx.run(raw, |c| super::draw(app, c));
+}
+
+fn drag(app: &mut App, ctx: &egui::Context, t: &mut f64, from: Pos2, to: Pos2) {
+    let button = |pos, pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    let mut step = |app: &mut App, e: Vec<Event>| {
+        *t += 0.1;
+        frame(app, ctx, *t, e);
+    };
+    step(app, vec![Event::PointerMoved(from), button(from, true)]);
+    for i in 1..=4 {
+        step(app, vec![Event::PointerMoved(from.lerp(to, i as f32 / 4.0))]);
+    }
+    step(app, vec![button(to, false), Event::PointerGone]);
+    step(app, vec![]);
+}
+
+#[test]
+fn swipes() {
+    let mut app = App::new(Default::default());
+    app.set_library(vec![Track::parse("1\tt\ta\tb\t1\t200000\t0\t0\tm\tmp3\t0\t0").unwrap()]);
+    let ctx = egui::Context::default();
+    let mut t = 0.0;
+    frame(&mut app, &ctx, t, vec![]);
+    drag(&mut app, &ctx, &mut t, pos2(320.0, 450.0), pos2(80.0, 460.0));
+    assert_eq!(app.tab, Tab::Albums, "влево — следующий раздел");
+    drag(&mut app, &ctx, &mut t, pos2(60.0, 450.0), pos2(300.0, 440.0));
+    assert_eq!(app.tab, Tab::Tracks, "вправо — предыдущий");
+    drag(&mut app, &ctx, &mut t, pos2(60.0, 450.0), pos2(300.0, 450.0));
+    assert_eq!(app.tab, Tab::Tracks, "левее первого раздела листать некуда");
+    drag(&mut app, &ctx, &mut t, pos2(200.0, 600.0), pos2(190.0, 300.0));
+    assert_eq!(app.tab, Tab::Tracks, "вертикальная прокрутка не листает");
+    drag(&mut app, &ctx, &mut t, pos2(320.0, 80.0), pos2(80.0, 80.0));
+    assert_eq!(app.tab, Tab::Tracks, "ряд фильтров прокручивается сам");
+    app.pages.push(Page::Added);
+    drag(&mut app, &ctx, &mut t, pos2(60.0, 450.0), pos2(300.0, 450.0));
+    assert!(app.pages.is_empty(), "вправо на странице — назад");
+}

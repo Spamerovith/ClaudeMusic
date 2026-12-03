@@ -338,6 +338,7 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
         s.interaction.selectable_labels = false;
         s.spacing.item_spacing = vec2(8.0, 0.0);
     });
+    app.offer_update();
     let th = theme(app);
     egui::CentralPanel::default().frame(egui::Frame::new().fill(th.bg)).show(ctx, |ui| screens::root(app, ui, &th));
     overlays::now_playing(app, ctx, &th);

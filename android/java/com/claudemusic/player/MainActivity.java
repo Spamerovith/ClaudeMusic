@@ -48,6 +48,7 @@ public class MainActivity extends Activity {
     private boolean setting;
     private boolean granted;
     private boolean asked;
+    private boolean launched;
     private final ExecutorService worker = Executors.newFixedThreadPool(2);
     private final Runnable frame = () -> gl.requestRender();
     private final Runnable rescan = this::scan;
@@ -168,7 +169,8 @@ public class MainActivity extends Activity {
         } else {
             ask();
         }
-        Core.send("autocheck");
+        launched = true;
+        Core.send("opened	1");
         fullRate();
         if (Build.VERSION.SDK_INT >= 33) listenBack();
     }
@@ -180,6 +182,9 @@ public class MainActivity extends Activity {
         gl.onResume();
         gl.requestRender();
         Updater.resume(this);
+        // сразу после запуска проверка уже идёт
+        if (launched) launched = false;
+        else Core.send("opened	0");
         if (!granted && hasAccess()) {
             granted = true;
             scan();

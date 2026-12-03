@@ -89,6 +89,10 @@ pub struct App {
     pub loading: bool,
     pub update: Option<Update>,
     manual_check: bool,
+    /// предложение обновиться ждёт, пока освободится экран
+    offer: bool,
+    /// версия, которую уже предлагали после запуска
+    offered: Option<String>,
     pub cmds: Vec<String>,
 
     pub tab: Tab,
@@ -164,6 +168,8 @@ impl App {
             loading: true,
             update: None,
             manual_check: false,
+            offer: false,
+            offered: None,
             cmds: vec![],
             tab: Tab::Tracks,
             pages: vec![],
@@ -260,11 +266,28 @@ impl App {
         self.dirty();
     }
 
-    pub fn check_update(&mut self, manual: bool) {
-        let now = unix_now();
-        if !manual && (!self.store.auto_update || now - self.store.last_check < 6 * 3600) {
+    /// Приложение открыли: `fresh` — запуск, иначе возврат из фона.
+    pub fn opened(&mut self, fresh: bool) {
+        if fresh {
+            // при каждом запуске предлагаем заново, даже если в прошлый раз нажали «Позже»
+            self.offered = None;
+        } else if unix_now() - self.store.last_check < 600 {
             return;
         }
+        if self.store.auto_update {
+            self.check_update(false);
+        }
+    }
+
+    /// Показывает отложенное предложение, как только экран освободился.
+    pub fn offer_update(&mut self) {
+        if self.offer && self.sheet.is_none() && !self.now_open && !self.search_open {
+            self.offer = false;
+            self.sheet = Some(Sheet::Update);
+        }
+    }
+
+    pub fn check_update(&mut self, manual: bool) {
         self.manual_check = manual;
         if manual {
             self.say("Проверяю обновления…");
@@ -281,9 +304,14 @@ impl App {
         }
         if newer(tag, VERSION) && !url.is_empty() {
             let version = tag.trim_start_matches(['v', 'V']).to_string();
+            let new = self.offered.as_deref() != Some(version.as_str());
+            self.offered = Some(version.clone());
             self.update = Some(Update { version, url: url.into(), notes: notes.into(), progress: None });
-            if manual || (self.sheet.is_none() && !self.now_open && !self.search_open) {
+            if manual {
                 self.sheet = Some(Sheet::Update);
+            } else if new {
+                self.offer = true;
+                self.offer_update();
             }
         } else {
             self.update = None;
@@ -619,7 +647,7 @@ impl App {
                 self.back_side = if num(2) == 1 { -1.0 } else { 1.0 };
             }
             "backcancel" => self.back_progress = 0.0,
-            "autocheck" => self.check_update(false),
+            "opened" => self.opened(num(1) == 1),
             "rate" => self.rate = (num(1) as f32).clamp(30.0, 240.0),
             "release" => {
                 let s = |i: usize| f.get(i).copied().unwrap_or("");
@@ -792,6 +820,29 @@ mod tests {
         }
         assert!(worst < 0.0006, "шаг должен быть ровным: {worst}");
         assert_eq!(frame_time(1.0, 5.0, period, false), 5.0);
+    }
+
+    #[test]
+    fn offer_on_open() {
+        let mut a = app();
+        let found = "release	v99.0.0	https://x/a.apk	";
+        // недавняя проверка не мешает проверить при запуске
+        a.store.last_check = unix_now();
+        a.event("opened	1");
+        assert!(a.cmds.iter().any(|c| c == "update_check"));
+        a.event(found);
+        assert_eq!(a.sheet, Some(Sheet::Update));
+        // «Позже»: при возврате из фона не надоедаем, при новом запуске предлагаем снова
+        a.sheet = None;
+        a.event(found);
+        assert_eq!(a.sheet, None);
+        a.event("opened	1");
+        a.now_open = true;
+        a.event(found);
+        assert_eq!(a.sheet, None, "поверх плеера не выскакивает");
+        a.now_open = false;
+        a.offer_update();
+        assert_eq!(a.sheet, Some(Sheet::Update));
     }
 
     #[test]

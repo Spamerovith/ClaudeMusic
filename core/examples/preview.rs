@@ -13,8 +13,9 @@ fn main() {
         out: Option<std::path::PathBuf>,
         step: usize,
         frames: u32,
+        since: std::time::Instant,
     }
-    const SHOTS: [&str; 7] = ["tracks", "now", "queue", "albums", "filter", "menu", "search"];
+    const SHOTS: [&str; 8] = ["tracks", "now", "queue", "albums", "filter", "menu", "search", "settings"];
 
     impl eframe::App for Preview {
         fn update(&mut self, ctx: &eframe::egui::Context, _: &mut eframe::Frame) {
@@ -35,6 +36,7 @@ fn main() {
                 enc.write_header().unwrap().write_image_data(&data).unwrap();
                 self.step += 1;
                 self.frames = 0;
+                self.since = std::time::Instant::now();
                 if self.step == SHOTS.len() {
                     std::process::exit(0);
                 }
@@ -58,9 +60,14 @@ fn main() {
                         a.search = "ноч".into();
                         a.dirty();
                     }
+                    "settings" => {
+                        a.close_search();
+                        a.sheet = Some(Sheet::Settings);
+                    }
                     _ => {}
                 }
-            } else if self.frames == 90 {
+            } else if self.frames % 40 == 20 && self.since.elapsed().as_secs_f32() > 1.5 {
+                // обычные снимки ждут конца анимаций
                 ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Screenshot(Default::default()));
             }
         }
@@ -91,5 +98,5 @@ fn main() {
         viewport: eframe::egui::ViewportBuilder::default().with_inner_size([392.0, 830.0]),
         ..Default::default()
     };
-    eframe::run_native("ClaudeMusic", options, Box::new(|_| Ok(Box::new(Preview { app, out, step: 0, frames: 0 })))).unwrap();
+    eframe::run_native("ClaudeMusic", options, Box::new(|_| Ok(Box::new(Preview { app, out, step: 0, frames: 0, since: std::time::Instant::now() })))).unwrap();
 }

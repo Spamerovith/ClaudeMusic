@@ -1,4 +1,5 @@
 //! Тема, значки и общие виджеты. Всё рисуется вручную.
+pub mod glass;
 mod overlays;
 mod screens;
 #[cfg(test)]
@@ -18,6 +19,7 @@ pub struct Theme {
     pub text: Color32,
     pub dim: Color32,
     pub accent: Color32,
+    pub glass: bool,
 }
 
 pub fn theme(app: &App) -> Theme {
@@ -33,7 +35,7 @@ pub fn theme(app: &App) -> Theme {
     } else {
         (Color32::from_rgb(14, 15, 21), Color32::from_rgb(25, 27, 37), Color32::from_rgb(38, 41, 55))
     };
-    Theme { bg, card, high, text: Color32::from_rgb(242, 243, 248), dim: Color32::from_rgb(145, 151, 171), accent }
+    Theme { bg, card, high, text: Color32::from_rgb(242, 243, 248), dim: Color32::from_rgb(145, 151, 171), accent, glass: app.store.glass }
 }
 
 pub fn alpha(c: Color32, a: f32) -> Color32 {
@@ -45,18 +47,36 @@ pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
 }
 
-/// Экспоненциальное приближение к цели: плавно и без рывков при смене цели.
+/// Пружина без колебаний: мягкий разгон и мягкая остановка, скорость сохраняется при смене цели.
 pub fn smooth(ctx: &egui::Context, id: Id, target: f32, start: f32, snap: bool) -> f32 {
-    let dt = ctx.input(|i| i.stable_dt).min(0.05);
-    let mut v: f32 = ctx.data(|d| d.get_temp(id)).unwrap_or(start);
-    if snap || (target - v).abs() < 0.002 * target.abs().max(1.0) {
+    const STIFF: f32 = 15.0;
+    let dt = ctx.input(|i| i.stable_dt).clamp(0.001, 0.05);
+    let (mut v, mut speed): (f32, f32) = ctx.data(|d| d.get_temp(id)).unwrap_or((start, 0.0));
+    if snap {
+        // за пальцем следуем точно, но запоминаем скорость для броска
+        speed = ((target - v) / dt).clamp(-4000.0, 4000.0) * 0.5;
         v = target;
     } else {
-        v += (target - v) * (1.0 - (-dt * 17.0).exp());
-        ctx.request_repaint();
+        let d = v - target;
+        let c = speed + STIFF * d;
+        let e = (-STIFF * dt).exp();
+        v = target + (d + c * dt) * e;
+        speed = (speed - STIFF * c * dt) * e;
+        let eps = 0.002 * target.abs().max(1.0);
+        if (v - target).abs() < eps && speed.abs() < eps * 8.0 {
+            v = target;
+            speed = 0.0;
+        } else {
+            ctx.request_repaint();
+        }
     }
-    ctx.data_mut(|d| d.insert_temp(id, v));
+    ctx.data_mut(|d| d.insert_temp(id, (v, speed)));
     v
+}
+
+/// Поставить пружину в заданную точку.
+pub fn jump(ctx: &egui::Context, id: Id, value: f32) {
+    ctx.data_mut(|d| d.insert_temp(id, (value, 0.0f32)));
 }
 
 pub fn label(p: &Painter, pos: Pos2, anchor: Align2, width: f32, text: &str, size: f32, color: Color32) -> Rect {
@@ -268,6 +288,15 @@ fn gradient_for(seed: i64) -> (Color32, Color32) {
     let h = (crate::app::random(seed as u64) % 360) as f32 / 360.0;
     let c = |h: f32, s: f32, v: f32| Color32::from(egui::ecolor::Hsva::new(h.fract(), s, v, 1.0));
     (c(h, 0.55, 0.55), c(h + 0.12, 0.75, 0.18))
+}
+
+/// Плавающая панель: стеклянная или, если эффект выключен, обычная.
+pub fn panel(p: &Painter, th: &Theme, rect: Rect, radius: f32, base: Color32, strength: f32, opacity: f32) {
+    if th.glass {
+        glass::paint(p, rect, radius, alpha(base, strength), opacity);
+    } else {
+        p.rect_filled(rect, radius, alpha(base, opacity));
+    }
 }
 
 pub fn gradient(p: &Painter, r: Rect, top: Color32, bottom: Color32) {

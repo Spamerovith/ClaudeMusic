@@ -47,3 +47,21 @@ fn swipes() {
     drag(&mut app, &ctx, &mut t, pos2(60.0, 450.0), pos2(300.0, 450.0));
     assert!(app.pages.is_empty(), "вправо на странице — назад");
 }
+
+#[test]
+fn back_is_animated() {
+    let mut app = App::new(Default::default());
+    app.set_library(vec![Track::parse("1\tt\ta\tb\t1\t200000\t0\t0\tm\tmp3\t0\t0").unwrap()]);
+    let ctx = egui::Context::default();
+    app.pages.push(Page::Added);
+    frame(&mut app, &ctx, 0.0, vec![]);
+    app.event("backmove\t600\t1");
+    frame(&mut app, &ctx, 0.1, vec![]);
+    app.event("back");
+    frame(&mut app, &ctx, 0.2, vec![]);
+    assert!(app.pages.is_empty() && app.moving, "после «назад» идёт переход");
+    frame(&mut app, &ctx, 0.4, vec![]);
+    assert!(app.moving);
+    frame(&mut app, &ctx, 1.0, vec![]);
+    assert!(!app.moving, "переход заканчивается");
+}

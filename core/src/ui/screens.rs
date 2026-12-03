@@ -3,11 +3,13 @@ use super::*;
 use crate::app::{unix_now, Access, Page, Sheet, Tab};
 use crate::model::{norm, plural, time, Filter, Sort};
 use egui::scroll_area::ScrollBarVisibility;
+use egui::epaint::ClippedShape;
 use egui::ScrollArea;
+use std::sync::Arc;
 
 const HEAD: f32 = 60.0;
 const NAV: f32 = 62.0;
-const MINI: f32 = 72.0;
+const MINI: f32 = 74.0;
 pub const ROW: f32 = 66.0;
 
 fn search_box(full: Rect, top: f32) -> Rect {
@@ -16,7 +18,7 @@ fn search_box(full: Rect, top: f32) -> Rect {
 
 /// Нативное поле ввода Android лежит поверх нарисованной рамки поиска.
 pub fn sync_input(app: &mut App, ctx: &egui::Context, th: &Theme) {
-    let want = (app.search_open && app.sheet.is_none() && !app.now_open).then(|| {
+    let want = (app.search_open && app.sheet.is_none() && !app.now_open && (!app.moving || app.input_rect.is_some())).then(|| {
         let r = search_box(ctx.screen_rect(), app.insets.top);
         let s = ctx.pixels_per_point();
         [((r.left() + 16.0) * s) as i32, (r.top() * s) as i32, ((r.width() - 58.0) * s) as i32, (r.height() * s) as i32]
@@ -38,23 +40,20 @@ pub fn root(app: &mut App, ui: &mut Ui, th: &Theme) {
     let full = ui.max_rect();
     let top = full.top() + app.insets.top;
     let keyboard = app.insets.keyboard > 0.0;
-    let nav_h = if keyboard { 0.0 } else { NAV + app.insets.bottom };
+    let nav_h = if keyboard { 0.0 } else { NAV + app.insets.bottom + 8.0 };
     let mini_h = if app.current().is_some() && !keyboard { MINI } else { 0.0 };
     let bottom = full.bottom() - nav_h - app.insets.keyboard;
     let head = Rect::from_min_max(pos2(full.left(), top), pos2(full.right(), top + HEAD));
-    let body = Rect::from_min_max(pos2(full.left(), head.bottom()), pos2(full.right(), bottom - mini_h));
+    // списки идут до самого низа и просвечивают сквозь стеклянные панели
+    let body = Rect::from_min_max(pos2(full.left(), head.bottom()), pos2(full.right(), full.bottom() - app.insets.keyboard));
+    app.under = body.bottom() - (bottom - mini_h);
 
-    header(app, ui, th, head);
-    if app.access != Access::Granted || app.loading {
-        splash(app, ui, th, body);
-    } else {
-        area(ui, body, |ui| content(app, ui, th, body));
-    }
+    screen(app, ui, th, head, body);
     if mini_h > 0.0 {
-        mini(app, ui, th, Rect::from_min_max(pos2(full.left() + 8.0, body.bottom() + 4.0), pos2(full.right() - 8.0, bottom - 4.0)));
+        mini(app, ui, th, Rect::from_min_max(pos2(full.left() + 10.0, bottom - mini_h + 4.0), pos2(full.right() - 10.0, bottom - 4.0)));
     }
     if nav_h > 0.0 {
-        nav(app, ui, th, Rect::from_min_max(pos2(full.left(), bottom), full.max));
+        nav(app, ui, th, Rect::from_min_max(pos2(full.left() + 10.0, bottom), pos2(full.right() - 10.0, bottom + NAV)));
     }
 }
 
@@ -64,7 +63,7 @@ fn header(app: &mut App, ui: &mut Ui, th: &Theme, r: Rect) {
         if button(ui, pos2(r.left() + 30.0, y), 44.0, Icon::Back, 24.0, th.text, "sback").clicked() {
             app.close_search();
         }
-        let b = search_box(ui.max_rect(), app.insets.top);
+        let b = search_box(r, 0.0);
         ui.painter().rect_filled(b, 21.0, th.high);
         if cfg!(not(target_os = "android")) {
             let (t, c) = if app.search.is_empty() { ("Треки, исполнители, альбомы", th.dim) } else { (app.search.as_str(), th.text) };
@@ -219,7 +218,7 @@ fn swipe(app: &mut App, ui: &Ui, body: Rect) -> Option<f32> {
         match e {
             egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, .. } => {
                 // ряды чипов и ползунок прокрутки справа обрабатывают жест сами
-                let foreign = blocked || !body.contains(pos) || rows.iter().any(|r| r.contains(pos)) || pos.x > body.right() - 28.0;
+                let foreign = blocked || !body.contains(pos) || pos.y > body.bottom() - app.under || rows.iter().any(|r| r.contains(pos)) || pos.x > body.right() - 28.0;
                 touch = Some(Touch { origin: pos, time: now, axis: if foreign { 2 } else { 0 } });
             }
             egui::Event::PointerMoved(pos) => {
@@ -237,8 +236,8 @@ fn swipe(app: &mut App, ui: &Ui, body: Rect) -> Option<f32> {
                 if let Some(t) = touch.take() {
                     let dx = pos.x - t.origin.x;
                     let flick = now - t.time < 0.3 && dx.abs() > 40.0;
-                    if t.axis == 1 && (dx.abs() > body.width() * 0.28 || flick) && turn(app, if dx < 0.0 { 1 } else { -1 }) {
-                        ui.data_mut(|d| d.insert_temp(key.with("done"), true));
+                    if t.axis == 1 && (dx.abs() > body.width() * 0.28 || flick) {
+                        turn(app, if dx < 0.0 { 1 } else { -1 });
                     }
                     drag = None;
                 }
@@ -288,45 +287,110 @@ fn turn(app: &mut App, step: i32) -> bool {
     true
 }
 
-fn content(app: &mut App, ui: &mut Ui, th: &Theme, body: Rect) {
-    let drag = if app.access == Access::Granted { swipe(app, ui, body) } else { None };
-    let key = format!("{}{:?}{:?}", app.search_open, app.tab, app.pages.last());
-    // Новый экран въезжает с той стороны, куда перелистнули.
-    let id = Id::new("enter");
-    let place = tab_index(app.tab) * 100 + app.pages.len() as i32;
-    let before: Option<(String, i32)> = ui.data(|d| d.get_temp(id));
-    if before.as_ref().map(|b| &b.0) != Some(&key) {
-        let swiped = ui.data_mut(|d| d.remove_temp::<bool>(Id::new("swipe").with("done"))).is_some();
-        if let Some((_, old)) = before {
-            let side = if place >= old { 1.0 } else { -1.0 };
-            let from = side * if swiped { body.width() * 0.45 } else { 44.0 };
-            ui.data_mut(|d| d.insert_temp(id.with("x"), from));
+/// Длительность смены экранов, секунды.
+const MOVE: f64 = 0.46;
+
+#[derive(Clone, Default)]
+struct Scene {
+    key: String,
+    place: i32,
+    /// фигуры последнего кадра: из них получается уезжающий экран
+    shot: Arc<Vec<ClippedShape>>,
+    old: Arc<Vec<ClippedShape>>,
+    start: f64,
+    /// куда уезжает старый экран: 1 вправо, -1 влево
+    side: f32,
+    forward: bool,
+}
+
+fn screen(app: &mut App, ui: &mut Ui, th: &Theme, head: Rect, body: Rect) {
+    let ready = app.access == Access::Granted && !app.loading;
+    let drag = if ready { swipe(app, ui, body) } else { None };
+    let region = head.union(body);
+    let width = region.width();
+    let id = Id::new("scene");
+    let key = format!("{ready}{}{:?}{:?}", app.search_open, app.tab, app.pages.last());
+    let place = tab_index(app.tab) + 100 * app.pages.len() as i32 + if app.search_open { 1000 } else { 0 };
+    let now = ui.input(|i| i.time);
+    let mut s: Scene = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+    if s.key != key {
+        if !s.key.is_empty() {
+            s.old = s.shot.clone();
+            s.start = now;
+            s.forward = place > s.place;
+            s.side = if s.forward { -1.0 } else { app.back_side };
         }
-        ui.data_mut(|d| d.insert_temp(id, (key.clone(), place)));
+        s.key = key.clone();
+        s.place = place;
+        app.back_side = 1.0;
+        jump(ui.ctx(), id.with("x"), 0.0);
     }
-    let x = smooth(ui.ctx(), id.with("x"), drag.unwrap_or(0.0), 0.0, drag.is_some());
-    ui.multiply_opacity(1.0 - (x.abs() / body.width()).min(1.0) * 0.75);
-    let inner = body.translate(vec2(x, 0.0));
+    let p = if s.old.is_empty() { 1.0 } else { ((now - s.start) / MOVE).clamp(0.0, 1.0) as f32 };
+    let ease = 1.0 - (1.0 - p).powi(3);
+    app.moving = p < 1.0;
+
+    // системный жест «назад» уводит экран вслед за пальцем
+    let held = if app.sheet.is_none() && !app.now_open && app.can_go_back() { app.back_progress } else { 0.0 };
+    let pull = smooth(ui.ctx(), id.with("back"), held * app.back_side, 0.0, false);
+    let follow = smooth(ui.ctx(), id.with("x"), drag.unwrap_or(0.0), 0.0, drag.is_some());
+    let shift = follow + pull * width * 0.22;
+    let enter = -s.side * width * if s.forward { 0.30 } else { 0.16 } * (1.0 - ease);
+
+    let layer = ui.layer_id();
+    let first = ui.ctx().graphics(|g| g.get(layer).map_or(0, |l| l.all_entries().len()));
+    let offset = vec2(shift + enter, 0.0);
+    area(ui, region, |ui| {
+        let fade = ((p - 0.08) / 0.7).clamp(0.0, 1.0);
+        ui.multiply_opacity(fade * (1.0 - (shift.abs() / width).min(1.0) * 0.7));
+        header(app, ui, th, head.translate(offset));
+        if ready {
+            let inner = body.translate(offset);
+            area(ui, inner, |ui| {
+                ui.set_clip_rect(body);
+                content(app, ui, th);
+            });
+        } else {
+            splash(app, ui, th, body);
+        }
+    });
+    s.shot = Arc::new(ui.ctx().graphics(|g| g.get(layer).map_or_else(Vec::new, |l| l.all_entries().skip(first).cloned().collect())));
+
+    if p < 1.0 {
+        let leave = s.side * width * if s.forward { 0.16 } else { 0.55 } * ease;
+        let opacity = (1.0 - p / if s.forward { 0.45 } else { 0.7 }).max(0.0);
+        for c in s.old.iter() {
+            let mut shape = c.shape.clone();
+            shape.translate(vec2(leave, 0.0));
+            let mut painter = ui.painter().with_clip_rect(c.clip_rect.translate(vec2(leave, 0.0)).intersect(region));
+            painter.multiply_opacity(opacity);
+            painter.add(shape);
+        }
+        ui.ctx().request_repaint();
+    } else {
+        s.old = Default::default();
+    }
+    ui.data_mut(|d| d.insert_temp(id, s));
+}
+
+fn content(app: &mut App, ui: &mut Ui, th: &Theme) {
+    let key = format!("{}{:?}{:?}", app.search_open, app.tab, app.pages.last());
     ui.data_mut(|d| d.remove::<Vec<Rect>>(Id::new("chips")));
-    area(ui, inner, |ui| {
-        ui.set_clip_rect(body);
-        ui.push_id(key, |ui| {
-            if app.search_open {
-                search_extras(app, ui, th);
-                tracks(app, ui, th, true);
-            } else if app.pages.is_empty() {
-                match app.tab {
-                    Tab::Tracks => tracks(app, ui, th, true),
-                    Tab::Albums => albums(app, ui, th),
-                    Tab::Artists => artists(app, ui, th),
-                    Tab::Favorites => tracks(app, ui, th, false),
-                    Tab::Playlists => playlists(app, ui, th),
-                }
-            } else {
-                page_head(app, ui, th);
-                tracks(app, ui, th, false);
+    ui.push_id(key, |ui| {
+        if app.search_open {
+            search_extras(app, ui, th);
+            tracks(app, ui, th, true);
+        } else if app.pages.is_empty() {
+            match app.tab {
+                Tab::Tracks => tracks(app, ui, th, true),
+                Tab::Albums => albums(app, ui, th),
+                Tab::Artists => artists(app, ui, th),
+                Tab::Favorites => tracks(app, ui, th, false),
+                Tab::Playlists => playlists(app, ui, th),
             }
-        });
+        } else {
+            page_head(app, ui, th);
+            tracks(app, ui, th, false);
+        }
     });
 }
 
@@ -476,12 +540,13 @@ fn rows(app: &mut App, ui: &mut Ui, th: &Theme, list: &[usize]) {
     }
     app.scroll_to_top = false;
     let n = list.len();
-    let out = scroll.show_rows(ui, ROW, n + 1, |ui, range| {
+    let spare = (app.under / ROW).ceil() as usize;
+    let out = scroll.show_rows(ui, ROW, n + 1 + spare, |ui, range| {
         for i in range {
             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
             if i < n {
                 row(app, ui, th, list, i, r, resp);
-            } else {
+            } else if i == n {
                 label(ui.painter(), pos2(r.center().x, r.top() + 20.0), Align2::CENTER_CENTER, r.width(), &total(app, list), 12.5, th.dim);
             }
         }
@@ -501,7 +566,7 @@ fn rows(app: &mut App, ui: &mut Ui, th: &Theme, list: &[usize]) {
             if moved.is_some() { now } else { -10.0 }
         }
     };
-    let track = view.height() - 56.0;
+    let track = (view.height() - 56.0 - app.under).max(1.0);
     let thumb = Rect::from_min_size(pos2(view.right() - 22.0, view.top() + off / max * track), vec2(22.0, 56.0));
     let dragging = ui.ctx().is_being_dragged(drag_id);
     let show = dragging || now - last < 1.2;
@@ -625,7 +690,7 @@ fn albums(app: &mut App, ui: &mut Ui, th: &Theme) {
     let cols = ((width / 180.0) as usize).max(2);
     let cell = (width - 16.0) / cols as f32;
     let h = cell + 46.0;
-    ScrollArea::vertical().auto_shrink(false).scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden).show_rows(ui, h, n.div_ceil(cols), |ui, range| {
+    ScrollArea::vertical().auto_shrink(false).scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden).show_rows(ui, h, n.div_ceil(cols) + 1, |ui, range| {
         for line in range {
             let (r, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
             for c in 0..cols {
@@ -671,8 +736,8 @@ fn artists(app: &mut App, ui: &mut Ui, th: &Theme) {
     if n == 0 {
         return empty(ui, th, Icon::Person, "Исполнителей нет", "Они появятся вместе с музыкой");
     }
-    ScrollArea::vertical().auto_shrink(false).scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden).show_rows(ui, ROW, n, |ui, range| {
-        for i in range {
+    ScrollArea::vertical().auto_shrink(false).scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden).show_rows(ui, ROW, n + (app.under / ROW).ceil() as usize, |ui, range| {
+        for i in range.start..range.end.min(n) {
             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
             let g = &app.lib.artists[i];
             let ch: String = g.name.chars().take(1).flat_map(|c| c.to_uppercase()).collect();
@@ -721,6 +786,7 @@ fn playlists(app: &mut App, ui: &mut Ui, th: &Theme) {
             let (r, _) = ui.allocate_exact_size(vec2(w, 50.0), Sense::hover());
             label(ui.painter(), r.center(), Align2::CENTER_CENTER, w - 30.0, "Нажмите «+», чтобы создать первый", 13.0, th.dim);
         }
+        ui.add_space(app.under);
     });
 }
 
@@ -744,7 +810,7 @@ fn mini(app: &mut App, ui: &mut Ui, th: &Theme, r: Rect) {
     }
     ui.data_mut(|x| x.insert_temp(key, d));
     let shift = smooth(ui.ctx(), key.with("x"), if resp.dragged() { d.x * 0.5 } else { 0.0 }, 0.0, resp.dragged());
-    ui.painter().rect_filled(r, 18.0, mix(th.card, th.accent, 0.14));
+    panel(ui.painter(), th, r, 24.0, mix(th.card, th.accent, 0.22), 0.52, 1.0);
     let a = Rect::from_min_size(pos2(r.left() + 9.0 + shift, r.center().y - 24.0), vec2(48.0, 48.0));
     cover(app, ui.painter(), a, 11.0, t.album_id, t.id);
     let x = a.right() + 12.0;
@@ -752,7 +818,7 @@ fn mini(app: &mut App, ui: &mut Ui, th: &Theme, r: Rect) {
     label(ui.painter(), pos2(x, r.center().y - 10.0), Align2::LEFT_CENTER, w, &t.title, 14.5, th.text);
     label(ui.painter(), pos2(x, r.center().y + 11.0), Align2::LEFT_CENTER, w, &t.artist, 12.0, th.dim);
     let progress = app.position() as f32 / app.duration().max(1) as f32;
-    let line = Rect::from_min_max(pos2(r.left() + 16.0, r.bottom() - 3.0), pos2(r.right() - 16.0, r.bottom() - 1.0));
+    let line = Rect::from_min_max(pos2(r.left() + 24.0, r.bottom() - 4.0), pos2(r.right() - 24.0, r.bottom() - 2.0));
     ui.painter().rect_filled(line, 1.0, alpha(Color32::WHITE, 0.10));
     ui.painter().rect_filled(line.with_max_x(line.left() + line.width() * progress.clamp(0.0, 1.0)), 1.0, th.accent);
     let ic = if app.playing { Icon::Pause } else { Icon::Play };
@@ -766,7 +832,9 @@ fn mini(app: &mut App, ui: &mut Ui, th: &Theme, r: Rect) {
 }
 
 fn nav(app: &mut App, ui: &mut Ui, th: &Theme, r: Rect) {
-    ui.painter().rect_filled(r, 0.0, th.card);
+    panel(ui.painter(), th, r, NAV / 2.0, th.card, 0.50, 1.0);
+    // нажатия мимо значков не должны попадать в список под панелью
+    ui.interact(r, Id::new("navbg"), Sense::click_and_drag());
     let items = [
         (Tab::Tracks, Icon::Note, "Треки"),
         (Tab::Albums, Icon::Disc, "Альбомы"),
@@ -774,6 +842,8 @@ fn nav(app: &mut App, ui: &mut Ui, th: &Theme, r: Rect) {
         (Tab::Favorites, Icon::Heart, "Избранное"),
         (Tab::Playlists, Icon::List, "Плейлисты"),
     ];
+    // крайние значки не упираются в скругления капсулы
+    let r = r.shrink2(vec2(8.0, 0.0));
     let w = r.width() / 5.0;
     let sel = items.iter().position(|x| x.0 == app.tab).unwrap_or(0);
     let slide = smooth(ui.ctx(), Id::new("navpill"), sel as f32, sel as f32, false);

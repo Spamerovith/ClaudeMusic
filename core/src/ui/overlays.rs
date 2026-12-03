@@ -24,7 +24,8 @@ pub fn now_playing(app: &mut App, ctx: &egui::Context, th: &Theme) {
     let key = Id::new("np_y");
     let drag_key = Id::new("np_drag");
     let drag: f32 = ctx.data(|d| d.get_temp(drag_key)).unwrap_or(0.0);
-    let target = if app.now_open { drag.max(0.0) } else { h };
+    let held = if app.sheet.is_none() && !app.queue_open { app.back_progress } else { 0.0 };
+    let target = if app.now_open { drag.max(0.0) + held * h * 0.16 } else { h };
     let y = smooth(ctx, key, target, h, drag > 0.0);
     if y >= h - 1.0 || app.current().is_none() {
         return;
@@ -73,9 +74,21 @@ fn player(app: &mut App, ui: &mut Ui, th: &Theme, r: Rect) {
     let title_y = seek_y - 58.0;
     let middle = Rect::from_min_max(pos2(r.left(), top + 28.0), pos2(r.right(), title_y - 38.0));
 
-    if app.queue_open {
-        area(ui, middle, |ui| queue(app, ui, th));
-    } else {
+    let held = if app.sheet.is_none() { app.back_progress * 0.5 } else { 0.0 };
+    let q = smooth(ui.ctx(), Id::new("queue_t"), if app.queue_open { 1.0 - held } else { 0.0 }, 0.0, false).clamp(0.0, 1.0);
+    if q > 0.005 {
+        area(ui, middle, |ui| {
+            ui.multiply_opacity(q);
+            let moved = middle.translate(vec2(0.0, (1.0 - q) * 90.0));
+            area(ui, moved, |ui| {
+                ui.set_clip_rect(middle);
+                queue(app, ui, th);
+            });
+        });
+    }
+    if !app.queue_open && q < 0.995 {
+        let before = ui.opacity();
+        ui.multiply_opacity(1.0 - q);
         let side = (r.width() - 56.0).min(middle.height() - 12.0).max(80.0);
         let sid = Id::new("np_swipe");
         let resp = ui.interact(Rect::from_center_size(middle.center(), vec2(side, side)), sid, Sense::drag());
@@ -100,7 +113,7 @@ fn player(app: &mut App, ui: &mut Ui, th: &Theme, r: Rect) {
         }
         ui.data_mut(|x| x.insert_temp(sid, dx));
         if let Some(e) = enter {
-            ui.data_mut(|x| x.insert_temp(sid.with("x"), e));
+            jump(ui.ctx(), sid.with("x"), e);
         }
         let x = smooth(ui.ctx(), sid.with("x"), if resp.dragged() { dx.x } else { 0.0 }, 0.0, snap);
         let grow = smooth(ui.ctx(), sid.with("s"), if app.playing { 1.0 } else { 0.86 }, 0.86, false);
@@ -109,7 +122,8 @@ fn player(app: &mut App, ui: &mut Ui, th: &Theme, r: Rect) {
             ui.painter().rect_filled(a.expand(i as f32 * 3.0).translate(vec2(0.0, 8.0)), 26.0 + i as f32 * 3.0, alpha(Color32::BLACK, 0.06));
         }
         let t = app.current().cloned().unwrap_or(t.clone());
-        cover(app, ui.painter(), a, 26.0, t.album_id, t.id);
+        cover(app, ui.painter(), a.shrink(q * side * 0.12), 26.0, t.album_id, t.id);
+        ui.set_opacity(before);
     }
 
     let Some(t) = app.current().cloned() else { return };
@@ -182,6 +196,8 @@ fn player(app: &mut App, ui: &mut Ui, th: &Theme, r: Rect) {
     }
 
     // Дополнительно
+    let dock = Rect::from_min_max(pos2(r.left() + 12.0, actions_y - 32.0), pos2(r.right() - 12.0, actions_y + 34.0));
+    panel(ui.painter(), th, dock, 33.0, th.high, 0.38, 1.0);
     let q = r.width() / 4.0;
     let x = |i: f32| r.left() + q * (i + 0.5);
     if button(ui, pos2(x(0.0), actions_y - 7.0), 44.0, Icon::Queue, 22.0, on(app.queue_open), "q").clicked() {
@@ -270,6 +286,16 @@ fn item(ui: &mut Ui, th: &Theme, ic: Icon, text: &str, on: bool) -> bool {
     resp.clicked()
 }
 
+/// Кнопка во всю ширину: действие, а не раскрывающийся пункт.
+fn wide_button(ui: &mut Ui, th: &Theme, text: &str) -> bool {
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 54.0), Sense::click());
+    let press = ui.ctx().animate_bool_with_time(resp.id, resp.is_pointer_button_down_on(), 0.12);
+    let b = r.shrink2(vec2(18.0 + 4.0 * press, 3.0 + 1.5 * press));
+    ui.painter().rect_filled(b, b.height() / 2.0, mix(th.accent, Color32::WHITE, 0.18 * press));
+    label(ui.painter(), b.center(), Align2::CENTER_CENTER, b.width() - 30.0, text, 15.5, th.bg);
+    resp.clicked()
+}
+
 fn title(ui: &mut Ui, th: &Theme, text: &str, size: f32) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), size + 22.0), Sense::hover());
     label(ui.painter(), pos2(r.left() + 22.0, r.center().y), Align2::LEFT_CENTER, r.width() - 40.0, text, size, if size < 15.0 { th.dim } else { th.text });
@@ -304,14 +330,20 @@ pub fn sheet(app: &mut App, ctx: &egui::Context, th: &Theme) {
         if ui.interact(screen, Id::new("scrim"), Sense::click_and_drag()).clicked() {
             app.sheet = None;
         }
-        ui.painter().rect_filled(screen, 0.0, alpha(Color32::BLACK, 0.6 * t));
+        ui.painter().rect_filled(screen, 0.0, alpha(Color32::BLACK, if th.glass { 0.38 } else { 0.6 } * t));
         let hid = Id::new(("sheet_h", format!("{kind:?}")));
         let max = screen.height() * 0.8;
         let content: f32 = ui.data(|d| d.get_temp(hid)).unwrap_or(320.0);
         let h = content.min(max) + 28.0 + app.insets.bottom.max(app.insets.keyboard);
-        let top = screen.bottom() - h * t + drag.max(0.0);
+        let pull = smooth(ctx, Id::new("sheet_back"), if open { app.back_progress } else { 0.0 }, 0.0, false);
+        let top = screen.bottom() - h * t + drag.max(0.0) + pull * h * 0.28;
         let r = Rect::from_min_size(pos2(screen.left(), top), vec2(screen.width(), h));
-        ui.painter().rect_filled(r, egui::CornerRadius { nw: 26, ne: 26, sw: 0, se: 0 }, th.card);
+        if th.glass {
+            // низ уходит за край экрана, поэтому скруглены только верхние углы
+            panel(ui.painter(), th, r.with_max_y(r.bottom() + 60.0), 32.0, th.card, 0.72, 1.0);
+        } else {
+            ui.painter().rect_filled(r, egui::CornerRadius { nw: 26, ne: 26, sw: 0, se: 0 }, th.card);
+        }
         ui.interact(r, Id::new("sheet_bg"), Sense::click_and_drag());
         let grip = ui.interact(r.with_max_y(r.top() + 28.0), Id::new("grip"), Sense::drag());
         ui.painter().rect_filled(Rect::from_center_size(pos2(r.center().x, r.top() + 13.0), vec2(40.0, 4.0)), 2.0, th.dim);
@@ -481,6 +513,10 @@ fn body_of(app: &mut App, ui: &mut Ui, th: &Theme, kind: &Sheet) {
                 app.store.art_accent = !app.store.art_accent;
                 app.save();
             }
+            if item(ui, th, Icon::Disc, "Жидкое стекло", app.store.glass) {
+                app.store.glass = !app.store.glass;
+                app.save();
+            }
             if item(ui, th, Icon::Moon, "Чёрный фон (AMOLED)", app.store.black) {
                 app.store.black = !app.store.black;
                 app.save();
@@ -501,7 +537,8 @@ fn body_of(app: &mut App, ui: &mut Ui, th: &Theme, kind: &Sheet) {
                 app.save();
             }
             let found = app.update.as_ref().map(|u| format!("Обновить до {}", u.version));
-            if item(ui, th, Icon::Down, found.as_deref().unwrap_or("Проверить обновления"), false) {
+            ui.add_space(8.0);
+            if wide_button(ui, th, found.as_deref().unwrap_or("Проверить обновления")) {
                 if found.is_some() {
                     app.sheet = Some(Sheet::Update);
                 } else {

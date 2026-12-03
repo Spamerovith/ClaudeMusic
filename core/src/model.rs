@@ -139,6 +139,7 @@ pub struct Store {
     pub repeat: u8,
     pub speed: f32,
     pub auto_update: bool,
+    pub glass: bool,
     pub last_check: i64,
 }
 
@@ -163,6 +164,7 @@ impl Default for Store {
             repeat: 0,
             speed: 1.0,
             auto_update: true,
+            glass: true,
             last_check: 0,
         }
     }

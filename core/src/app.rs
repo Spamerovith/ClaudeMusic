@@ -107,6 +107,14 @@ pub struct App {
     pub scroll_to_top: bool,
     /// растёт при любом изменении, влияющем на списки
     pub generation: u64,
+    /// насколько далеко протянут системный жест «назад», 0..1
+    pub back_progress: f32,
+    /// куда уезжает экран при возврате: 1 вправо, -1 влево
+    pub back_side: f32,
+    /// идёт смена экрана
+    pub moving: bool,
+    /// высота нижних стеклянных панелей, под которые уходят списки
+    pub under: f32,
     pub cache: Option<(u64, String, Vec<usize>)>,
 
     pub playing: bool,
@@ -159,6 +167,10 @@ impl App {
             art: HashMap::new(),
             scroll_to_top: false,
             generation: 1,
+            back_progress: 0.0,
+            back_side: 1.0,
+            moving: false,
+            under: 0.0,
             cache: None,
             playing: false,
             loaded: false,
@@ -498,7 +510,13 @@ impl App {
         self.save();
     }
 
+    /// Есть ли на основном экране, куда возвращаться.
+    pub fn can_go_back(&self) -> bool {
+        self.search_open || !self.pages.is_empty() || self.tab != Tab::Tracks
+    }
+
     pub fn back(&mut self) {
+        self.back_progress = 0.0;
         if self.sheet.is_some() {
             self.sheet = None;
         } else if self.queue_open {
@@ -575,6 +593,12 @@ impl App {
             }
             "sleep" => self.sleep_left = num(1),
             "back" => self.back(),
+            // жест «назад»: прогресс в тысячных и край (1 — справа)
+            "backmove" => {
+                self.back_progress = (num(1) as f32 / 1000.0).clamp(0.0, 1.0);
+                self.back_side = if num(2) == 1 { -1.0 } else { 1.0 };
+            }
+            "backcancel" => self.back_progress = 0.0,
             "autocheck" => self.check_update(false),
             "release" => {
                 let s = |i: usize| f.get(i).copied().unwrap_or("");

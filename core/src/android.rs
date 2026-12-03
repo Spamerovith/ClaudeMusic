@@ -135,6 +135,7 @@ pub extern "system" fn Java_com_claudemusic_player_Core_surfaceCreated(_: JNIEnv
     };
     let painter = egui_glow::Painter::new(Arc::new(gl), "", None, false).ok();
     PAINTER.with(|p| *p.borrow_mut() = painter);
+    crate::ui::glass::reset();
     // Новому GL-контексту нужен новый egui, чтобы заново загрузить шрифты и обложки.
     with(|c| {
         c.app.art.clear();

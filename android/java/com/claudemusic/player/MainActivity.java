@@ -169,6 +169,7 @@ public class MainActivity extends Activity {
             ask();
         }
         Core.send("autocheck");
+        if (Build.VERSION.SDK_INT >= 33) listenBack();
     }
 
     @Override
@@ -198,6 +199,37 @@ public class MainActivity extends Activity {
         worker.shutdownNow();
         if (current == this) current = null;
         super.onDestroy();
+    }
+
+    /** Android 13+: системный жест «назад», с 14 — вместе с его ходом. */
+    @android.annotation.TargetApi(33)
+    private void listenBack() {
+        android.window.OnBackInvokedCallback callback;
+        if (Build.VERSION.SDK_INT >= 34) {
+            callback = new android.window.OnBackAnimationCallback() {
+                @Override
+                public void onBackStarted(android.window.BackEvent e) {
+                    onBackProgressed(e);
+                }
+                @Override
+                public void onBackProgressed(android.window.BackEvent e) {
+                    int edge = e.getSwipeEdge() == android.window.BackEvent.EDGE_RIGHT ? 1 : 0;
+                    Core.send("backmove\t" + (int) (e.getProgress() * 1000) + "\t" + edge);
+                }
+                @Override
+                public void onBackCancelled() {
+                    Core.send("backcancel");
+                }
+                @Override
+                public void onBackInvoked() {
+                    Core.send("back");
+                }
+            };
+        } else {
+            callback = () -> Core.send("back");
+        }
+        getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback);
     }
 
     @Override

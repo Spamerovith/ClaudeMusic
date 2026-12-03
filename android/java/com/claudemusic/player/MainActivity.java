@@ -169,6 +169,7 @@ public class MainActivity extends Activity {
             ask();
         }
         Core.send("autocheck");
+        fullRate();
         if (Build.VERSION.SDK_INT >= 33) listenBack();
     }
 
@@ -199,6 +200,21 @@ public class MainActivity extends Activity {
         worker.shutdownNow();
         if (current == this) current = null;
         super.onDestroy();
+    }
+
+    /** Просим максимальную частоту экрана: без этого многие телефоны держат приложение на 60 Гц. */
+    @SuppressWarnings("deprecation")
+    private void fullRate() {
+        android.view.Display display = getWindowManager().getDefaultDisplay();
+        android.view.Display.Mode now = display.getMode(), best = now;
+        for (android.view.Display.Mode m : display.getSupportedModes()) {
+            if (m.getPhysicalWidth() == now.getPhysicalWidth() && m.getPhysicalHeight() == now.getPhysicalHeight()
+                    && m.getRefreshRate() > best.getRefreshRate()) best = m;
+        }
+        android.view.WindowManager.LayoutParams p = getWindow().getAttributes();
+        p.preferredDisplayModeId = best.getModeId();
+        getWindow().setAttributes(p);
+        Core.send("rate\t" + Math.round(best.getRefreshRate()));
     }
 
     /** Android 13+: системный жест «назад», с 14 — вместе с его ходом. */
@@ -315,7 +331,7 @@ public class MainActivity extends Activity {
             try {
                 if (Build.VERSION.SDK_INT >= 29) {
                     Uri u = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, track);
-                    b = getContentResolver().loadThumbnail(u, new Size(384, 384), null);
+                    b = getContentResolver().loadThumbnail(u, new Size(320, 320), null);
                 } else {
                     Uri u = ContentUris.withAppendedId(Uri.parse("content://media/external/audio/albumart"), album);
                     try (InputStream s = getContentResolver().openInputStream(u)) {
@@ -330,7 +346,7 @@ public class MainActivity extends Activity {
             if (b != null) {
                 int side = Math.min(b.getWidth(), b.getHeight());
                 Bitmap square = Bitmap.createBitmap(b, (b.getWidth() - side) / 2, (b.getHeight() - side) / 2, side, side);
-                if (side > 384) square = Bitmap.createScaledBitmap(square, 384, 384, true);
+                if (side > 320) square = Bitmap.createScaledBitmap(square, 320, 320, true);
                 if (square.getConfig() == Bitmap.Config.HARDWARE) square = square.copy(Bitmap.Config.ARGB_8888, false);
                 w = square.getWidth();
                 h = square.getHeight();

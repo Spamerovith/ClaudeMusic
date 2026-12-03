@@ -5,11 +5,18 @@ use egui_glow::glow::{self, HasContext};
 use std::cell::RefCell;
 use std::sync::Arc;
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Gpu {
     program: glow::Program,
     vao: glow::VertexArray,
-    texture: glow::Texture,
+    /// текстуры под снимки кадра, по одной на каждый размер, чтобы не выделять память заново
+    textures: Vec<((i32, i32), glow::Texture)>,
+}
+
+pub struct Pane {
+    pub rect: Rect,
+    pub radius: f32,
+    pub tint: Color32,
 }
 
 thread_local! {
@@ -102,6 +109,18 @@ unsafe fn build(gl: &glow::Context) -> Option<Gpu> {
         return None;
     }
     let vao = gl.create_vertex_array().ok()?;
+    Some(Gpu { program, vao, textures: Vec::new() })
+}
+
+/// Привязывает текстуру нужного размера.
+unsafe fn bind(gl: &glow::Context, g: &mut Gpu, size: (i32, i32)) -> Option<()> {
+    if let Some((_, t)) = g.textures.iter().find(|t| t.0 == size) {
+        gl.bind_texture(glow::TEXTURE_2D, Some(*t));
+        return Some(());
+    }
+    if g.textures.len() >= 6 {
+        gl.delete_texture(g.textures.remove(0).1);
+    }
     let texture = gl.create_texture().ok()?;
     gl.bind_texture(glow::TEXTURE_2D, Some(texture));
     for (name, value) in [
@@ -109,15 +128,21 @@ unsafe fn build(gl: &glow::Context) -> Option<Gpu> {
         (glow::TEXTURE_MAG_FILTER, glow::LINEAR),
         (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
         (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
+        // глубже пятого уровня размытие не заглядывает
+        (glow::TEXTURE_MAX_LEVEL, 5),
     ] {
         gl.tex_parameter_i32(glow::TEXTURE_2D, name, value as i32);
     }
-    Some(Gpu { program, vao, texture })
+    gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGB8 as i32, size.0, size.1, 0, glow::RGB, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(None));
+    g.textures.push((size, texture));
+    Some(())
 }
 
-/// Стеклянная панель поверх всего, что уже нарисовано.
-pub fn paint(painter: &Painter, rect: Rect, radius: f32, tint: Color32, opacity: f32) {
-    if !painter.clip_rect().intersects(rect) || opacity <= 0.0 {
+/// Стеклянные панели поверх всего, что уже нарисовано. Фон для них снимается один раз:
+/// на мобильных GPU каждый такой снимок посреди кадра дорог.
+pub fn paint(painter: &Painter, panes: Vec<Pane>, opacity: f32) {
+    let Some(all) = panes.iter().map(|p| p.rect).reduce(|a, b| a.union(b)) else { return };
+    if !painter.clip_rect().intersects(all) || opacity <= 0.0 {
         return;
     }
     let callback = egui_glow::CallbackFn::new(move |info, egui_painter| {
@@ -134,24 +159,37 @@ pub fn paint(painter: &Painter, rect: Rect, radius: f32, tint: Color32, opacity:
             return;
         }
         unsafe {
-            let Some(g) = GPU.with(|c| *c.borrow_mut().get_or_insert_with(|| build(gl))) else { return };
-            gl.active_texture(glow::TEXTURE0);
-            gl.bind_texture(glow::TEXTURE_2D, Some(g.texture));
-            gl.copy_tex_image_2d(glow::TEXTURE_2D, 0, glow::RGB8, x0, y0, x1 - x0, y1 - y0, 0);
-            gl.generate_mipmap(glow::TEXTURE_2D);
-            gl.use_program(Some(g.program));
-            gl.bind_vertex_array(Some(g.vao));
-            let at = |n: &str| gl.get_uniform_location(g.program, n);
-            gl.uniform_1_i32(at("back").as_ref(), 0);
-            gl.uniform_4_f32(at("grab").as_ref(), x0 as f32, y0 as f32, (x1 - x0) as f32, (y1 - y0) as f32);
-            let (hw, hh) = (view.width_px as f32 / 2.0, view.height_px as f32 / 2.0);
-            gl.uniform_4_f32(at("shape").as_ref(), view.left_px as f32 + hw, view.from_bottom_px as f32 + hh, hw, hh);
-            let [r, gr, b, a] = tint.to_srgba_unmultiplied().map(|v| v as f32 / 255.0);
-            gl.uniform_4_f32(at("tint").as_ref(), r, gr, b, a);
-            gl.uniform_3_f32(at("look").as_ref(), (radius * k).min(hw).min(hh), k, opacity);
-            gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
-            gl.bind_vertex_array(None);
+            GPU.with(|cell| {
+                let mut cell = cell.borrow_mut();
+                let Some(g) = cell.get_or_insert_with(|| build(gl)) else { return };
+                gl.active_texture(glow::TEXTURE0);
+                if bind(gl, g, (x1 - x0, y1 - y0)).is_none() {
+                    return;
+                }
+                gl.copy_tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, x0, y0, x1 - x0, y1 - y0);
+                gl.generate_mipmap(glow::TEXTURE_2D);
+                gl.use_program(Some(g.program));
+                gl.bind_vertex_array(Some(g.vao));
+                let at = |n: &str| gl.get_uniform_location(g.program, n);
+                gl.uniform_1_i32(at("back").as_ref(), 0);
+                gl.uniform_4_f32(at("grab").as_ref(), x0 as f32, y0 as f32, (x1 - x0) as f32, (y1 - y0) as f32);
+                let (shape, tint, look) = (at("shape"), at("tint"), at("look"));
+                for p in &panes {
+                    let left = (p.rect.left() * k).round() as i32;
+                    let bottom = sh - (p.rect.bottom() * k).round() as i32;
+                    let w = (p.rect.width() * k).round() as i32;
+                    let h = (p.rect.height() * k).round() as i32;
+                    gl.viewport(left, bottom, w, h);
+                    let (hw, hh) = (w as f32 / 2.0, h as f32 / 2.0);
+                    gl.uniform_4_f32(shape.as_ref(), left as f32 + hw, bottom as f32 + hh, hw, hh);
+                    let [r, gr, b, a] = p.tint.to_srgba_unmultiplied().map(|v| v as f32 / 255.0);
+                    gl.uniform_4_f32(tint.as_ref(), r, gr, b, a);
+                    gl.uniform_3_f32(look.as_ref(), (p.radius * k).min(hw).min(hh), k, opacity);
+                    gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+                }
+                gl.bind_vertex_array(None);
+            });
         }
     });
-    painter.add(egui::PaintCallback { rect, callback: Arc::new(callback) });
+    painter.add(egui::PaintCallback { rect: all, callback: Arc::new(callback) });
 }

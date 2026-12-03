@@ -28,6 +28,7 @@ pub fn now_playing(app: &mut App, ctx: &egui::Context, th: &Theme) {
     let held = if app.sheet.is_none() && !app.queue_open { app.back_progress } else { 0.0 };
     let target = if app.now_open { drag.max(0.0) + held * h * 0.16 } else { h };
     let y = smooth(ctx, key, target, h, drag > 0.0);
+    app.player_moving = y > 0.5;
     if y >= h - 1.0 || app.current().is_none() {
         return;
     }
@@ -78,10 +79,10 @@ fn player(app: &mut App, ui: &mut Ui, th: &Theme, r: Rect) {
     let held = if app.sheet.is_none() { app.back_progress * 0.5 } else { 0.0 };
     let q = smooth(ui.ctx(), Id::new("queue_t"), if app.queue_open { 1.0 - held } else { 0.0 }, 0.0, false).clamp(0.0, 1.0);
     if q > 0.005 {
-        area(ui, middle, |ui| {
+        area(ui, "queue", middle, |ui| {
             ui.multiply_opacity(q);
             let moved = middle.translate(vec2(0.0, (1.0 - q) * 90.0));
-            area(ui, moved, |ui| {
+            area(ui, "moved", moved, |ui| {
                 ui.set_clip_rect(middle);
                 queue(app, ui, th);
             });
@@ -359,7 +360,7 @@ pub fn sheet(app: &mut App, ctx: &egui::Context, th: &Theme) {
         }
         ui.data_mut(|x| x.insert_temp(drag_key, d));
         let body = Rect::from_min_size(pos2(r.left(), r.top() + 28.0), vec2(r.width(), content.min(max)));
-        area(ui, body, |ui| {
+        area(ui, "sheet", body, |ui| {
             let out = ScrollArea::vertical().id_salt(hid).max_height(max).scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
                 ui.set_width(r.width());
                 body_of(app, ui, th, &kind);

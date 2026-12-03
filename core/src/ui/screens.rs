@@ -1,6 +1,7 @@
 //! Основные экраны: шапка, списки, мини-плеер и нижняя панель.
 use super::kinetic::{self, Setup};
 use super::*;
+use super::glass;
 use crate::app::{unix_now, Access, Page, Sheet, Tab};
 use crate::model::{norm, plural, time, Filter, Sort};
 use egui::scroll_area::ScrollBarVisibility;
@@ -50,11 +51,25 @@ pub fn root(app: &mut App, ui: &mut Ui, th: &Theme) {
     app.under = body.bottom() - (bottom - mini_h);
 
     screen(app, ui, th, head, body);
+    let mini_rect = Rect::from_min_max(pos2(full.left() + 10.0, bottom - mini_h + 4.0), pos2(full.right() - 10.0, bottom - 4.0));
+    let nav_rect = Rect::from_min_max(pos2(full.left() + 10.0, bottom), pos2(full.right() - 10.0, bottom + NAV));
+    // под раскрытым плеером эти панели не видны, и размывать фон незачем
+    let covered = app.now_open && !app.player_moving;
+    if th.glass && !covered {
+        let mut panes = vec![];
+        if mini_h > 0.0 {
+            panes.push(glass::Pane { rect: mini_rect, radius: 24.0, tint: alpha(mix(th.card, th.accent, 0.22), 0.52) });
+        }
+        if nav_h > 0.0 {
+            panes.push(glass::Pane { rect: nav_rect, radius: NAV / 2.0, tint: alpha(th.card, 0.50) });
+        }
+        glass::paint(ui.painter(), panes, 1.0);
+    }
     if mini_h > 0.0 {
-        mini(app, ui, th, Rect::from_min_max(pos2(full.left() + 10.0, bottom - mini_h + 4.0), pos2(full.right() - 10.0, bottom - 4.0)));
+        mini(app, ui, th, mini_rect);
     }
     if nav_h > 0.0 {
-        nav(app, ui, th, Rect::from_min_max(pos2(full.left() + 10.0, bottom), pos2(full.right() - 10.0, bottom + NAV)));
+        nav(app, ui, th, nav_rect);
     }
 }
 
@@ -121,7 +136,7 @@ fn splash(app: &mut App, ui: &mut Ui, th: &Theme, r: Rect) {
         icon(ui.painter(), Icon::Note, c - vec2(0.0, 90.0), 56.0, th.accent);
         label(ui.painter(), c - vec2(0.0, 30.0), Align2::CENTER_CENTER, r.width() - 40.0, "Нужен доступ к музыке", 20.0, th.text);
         label(ui.painter(), c, Align2::CENTER_CENTER, r.width() - 40.0, "Без него плеер не увидит файлы на телефоне", 14.0, th.dim);
-        area(ui, Rect::from_center_size(c + vec2(0.0, 55.0), vec2(180.0, 36.0)), |ui| {
+        area(ui, "grant", Rect::from_center_size(c + vec2(0.0, 55.0), vec2(180.0, 36.0)), |ui| {
             ui.vertical_centered(|ui| {
                 if pill(ui, th, "Разрешить доступ", None, true).clicked() {
                     app.cmd("permission");
@@ -287,7 +302,6 @@ fn turn(app: &mut App, step: i32) -> bool {
         }
         app.tab = TABS[i as usize];
     }
-    app.scroll_to_top = true;
     app.dirty();
     true
 }
@@ -347,13 +361,13 @@ fn screen(app: &mut App, ui: &mut Ui, th: &Theme, head: Rect, body: Rect) {
     let layer = ui.layer_id();
     let first = ui.ctx().graphics(|g| g.get(layer).map_or(0, |l| l.all_entries().len()));
     let offset = vec2(shift + enter, 0.0);
-    area(ui, region, |ui| {
+    area(ui, "screen", region, |ui| {
         let fade = ((p - 0.08) / 0.7).clamp(0.0, 1.0);
         ui.multiply_opacity(fade * (1.0 - (shift.abs() / width).min(1.0) * 0.7));
         header(app, ui, th, head.translate(offset));
         if ready {
             let inner = body.translate(offset);
-            area(ui, inner, |ui| {
+            area(ui, "body", inner, |ui| {
                 ui.set_clip_rect(body);
                 content(app, ui, th);
             });
@@ -511,7 +525,7 @@ fn tracks(app: &mut App, ui: &mut Ui, th: &Theme, filterable: bool) {
     }
     // Панель действий
     let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::hover());
-    area(ui, bar.shrink2(vec2(16.0, 5.0)), |ui| {
+    area(ui, "bar", bar.shrink2(vec2(16.0, 5.0)), |ui| {
         ui.horizontal(|ui| {
             if pill(ui, th, "Слушать", Some(Icon::Play), true).clicked() {
                 app.store.shuffle = false;
@@ -694,8 +708,9 @@ fn page_head(app: &mut App, ui: &mut Ui, th: &Theme) {
     label(ui.painter(), pos2(x, r.center().y + 18.0), Align2::LEFT_CENTER, r.right() - x - 16.0, &sub, 14.0, th.dim);
 }
 
-fn main_list(app: &App, ui: &Ui) -> Setup {
-    Setup { limit: ui.available_rect_before_wrap().bottom() - app.under, set: None, exclude: None }
+fn main_list(app: &mut App, ui: &Ui) -> Setup {
+    let set = std::mem::take(&mut app.scroll_to_top).then_some(0.0);
+    Setup { limit: ui.available_rect_before_wrap().bottom() - app.under, set, exclude: None }
 }
 
 fn albums(app: &mut App, ui: &mut Ui, th: &Theme) {
@@ -831,7 +846,9 @@ fn mini(app: &mut App, ui: &mut Ui, th: &Theme, r: Rect) {
     }
     ui.data_mut(|x| x.insert_temp(key, d));
     let shift = smooth(ui.ctx(), key.with("x"), if resp.dragged() { d.x * 0.5 } else { 0.0 }, 0.0, resp.dragged());
-    panel(ui.painter(), th, r, 24.0, mix(th.card, th.accent, 0.22), 0.52, 1.0);
+    if !th.glass {
+        ui.painter().rect_filled(r, 24.0, mix(th.card, th.accent, 0.22));
+    }
     let a = Rect::from_min_size(pos2(r.left() + 9.0 + shift, r.center().y - 24.0), vec2(48.0, 48.0));
     cover(app, ui.painter(), a, 11.0, t.album_id, t.id);
     let x = a.right() + 12.0;
@@ -853,7 +870,9 @@ fn mini(app: &mut App, ui: &mut Ui, th: &Theme, r: Rect) {
 }
 
 fn nav(app: &mut App, ui: &mut Ui, th: &Theme, r: Rect) {
-    panel(ui.painter(), th, r, NAV / 2.0, th.card, 0.50, 1.0);
+    if !th.glass {
+        ui.painter().rect_filled(r, NAV / 2.0, th.card);
+    }
     // нажатия мимо значков не должны попадать в список под панелью
     ui.interact(r, Id::new("navbg"), Sense::click_and_drag());
     let items = [

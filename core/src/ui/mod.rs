@@ -89,8 +89,10 @@ pub fn label(p: &Painter, pos: Pos2, anchor: Align2, width: f32, text: &str, siz
     r
 }
 
-pub fn area<R>(ui: &mut Ui, rect: Rect, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let mut child = ui.new_child(UiBuilder::new().max_rect(rect).id_salt((rect.min.x as i32, rect.min.y as i32)));
+/// Вложенная область. Имя, а не координаты, задаёт идентификатор: иначе во время анимации
+/// списки считались бы новыми на каждом кадре и после неё прыгали на старую позицию.
+pub fn area<R>(ui: &mut Ui, name: &str, rect: Rect, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let mut child = ui.new_child(UiBuilder::new().max_rect(rect).id_salt(name));
     child.set_clip_rect(rect.intersect(ui.clip_rect()));
     add(&mut child)
 }
@@ -294,7 +296,7 @@ fn gradient_for(seed: i64) -> (Color32, Color32) {
 /// Плавающая панель: стеклянная или, если эффект выключен, обычная.
 pub fn panel(p: &Painter, th: &Theme, rect: Rect, radius: f32, base: Color32, strength: f32, opacity: f32) {
     if th.glass {
-        glass::paint(p, rect, radius, alpha(base, strength), opacity);
+        glass::paint(p, vec![glass::Pane { rect, radius, tint: alpha(base, strength) }], opacity);
     } else {
         p.rect_filled(rect, radius, alpha(base, opacity));
     }
@@ -315,6 +317,8 @@ pub fn cover(app: &mut App, p: &Painter, rect: Rect, radius: f32, album: i64, tr
     if !p.clip_rect().intersects(rect) {
         return;
     }
+    app.art_clock += 1;
+    app.art_seen.insert(album, app.art_clock);
     if !app.art.contains_key(&album) {
         app.art.insert(album, Art::Requested);
         app.cmd(format!("art\t{album}\t{track}"));

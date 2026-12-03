@@ -104,6 +104,9 @@ pub struct App {
     pub toast: Option<(String, Instant)>,
     pub input_rect: Option<[i32; 4]>,
     pub art: HashMap<i64, Art>,
+    /// когда обложку показывали в последний раз
+    pub art_seen: HashMap<i64, u64>,
+    pub art_clock: u64,
     pub scroll_to_top: bool,
     /// растёт при любом изменении, влияющем на списки
     pub generation: u64,
@@ -121,6 +124,10 @@ pub struct App {
     pub scrolled: f32,
     /// скорость свайпа между разделами, точек в секунду
     pub fling: f32,
+    /// частота экрана, Гц
+    pub rate: f32,
+    /// плеер ещё выезжает или уезжает
+    pub player_moving: bool,
     pub cache: Option<(u64, String, Vec<usize>)>,
 
     pub playing: bool,
@@ -171,6 +178,8 @@ impl App {
             toast: None,
             input_rect: None,
             art: HashMap::new(),
+            art_seen: HashMap::new(),
+            art_clock: 0,
             scroll_to_top: false,
             generation: 1,
             back_progress: 0.0,
@@ -180,6 +189,8 @@ impl App {
             caught: false,
             scrolled: 0.0,
             fling: 0.0,
+            rate: 60.0,
+            player_moving: false,
             cache: None,
             playing: false,
             loaded: false,
@@ -609,6 +620,7 @@ impl App {
             }
             "backcancel" => self.back_progress = 0.0,
             "autocheck" => self.check_update(false),
+            "rate" => self.rate = (num(1) as f32).clamp(30.0, 240.0),
             "release" => {
                 let s = |i: usize| f.get(i).copied().unwrap_or("");
                 self.release(s(1), s(2), s(3));
@@ -673,16 +685,38 @@ impl App {
             let p = p as u32;
             rgba.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, p as u8, 255]);
         }
-        // Память под текстуры ограничена: при переполнении выгружаем всё, кроме текущей обложки.
-        if self.art.values().filter(|a| matches!(a, Art::Ready(..))).count() >= 100 {
+        // Память под текстуры ограничена. Выгружаем понемногу самые давние: сброс всего разом
+        // заставлял заново грузить видимые обложки и давал рывок посреди прокрутки.
+        let mut ready: Vec<(u64, i64)> = self.art.iter().filter(|a| matches!(a.1, Art::Ready(..))).map(|a| (self.art_seen.get(a.0).copied().unwrap_or(0), *a.0)).collect();
+        if ready.len() >= 140 {
+            ready.sort_unstable();
             let keep = self.current().map(|t| t.album_id);
-            self.art.retain(|k, a| Some(*k) == keep || !matches!(a, Art::Ready(..)));
+            for (_, id) in ready.into_iter().take(20) {
+                if Some(id) != keep {
+                    self.art.remove(&id);
+                }
+            }
         }
         let accent = vivid(&rgba);
         let img = egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba);
         let tex = ctx.load_texture(format!("art{album}"), img, egui::TextureOptions::LINEAR);
         self.art.insert(album, Art::Ready(tex, accent));
     }
+}
+
+/// Время кадра по сетке развёртки. Замер в начале отрисовки дрожит на несколько миллисекунд,
+/// и движение с ним выглядит рваным, хотя кадры выходят ровно.
+pub fn frame_time(previous: f64, real: f64, period: f64, continuous: bool) -> f64 {
+    if !continuous {
+        return real.max(previous);
+    }
+    let steps = ((real - previous) / period).round().max(1.0);
+    let ideal = previous + steps * period;
+    if (ideal - real).abs() > 4.0 * period {
+        return real.max(previous);
+    }
+    // понемногу подтягиваемся к настоящим часам
+    ideal + (real - ideal) * 0.04
 }
 
 pub fn random(seed: u64) -> u64 {
@@ -741,6 +775,23 @@ mod tests {
         assert_eq!(a.store.queue, vec![1, 5, 2, 3]);
         a.unqueue(2);
         assert_eq!(a.store.queue, vec![1, 5, 3]);
+    }
+
+    #[test]
+    fn steady_frames() {
+        let period = 1.0 / 120.0;
+        let (mut t, mut worst) = (0.0, 0.0f64);
+        for i in 1..600 {
+            // замеры дрожат на ±3 мс
+            let real = i as f64 * period + if i % 2 == 0 { 0.003 } else { -0.003 };
+            let next = frame_time(t, real, period, true);
+            if i > 5 {
+                worst = worst.max((next - t - period).abs());
+            }
+            t = next;
+        }
+        assert!(worst < 0.0006, "шаг должен быть ровным: {worst}");
+        assert_eq!(frame_time(1.0, 5.0, period, false), 5.0);
     }
 
     #[test]

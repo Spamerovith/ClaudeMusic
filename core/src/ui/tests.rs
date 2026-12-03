@@ -106,3 +106,33 @@ fn inertia() {
     step(&mut app, vec![]);
     assert!(app.current_id().is_some());
 }
+
+#[test]
+fn list_keeps_place_across_swipes() {
+    let mut app = App::new(Default::default());
+    app.set_library((1..=200).map(|i| Track::parse(&format!("{i}\tt{i:03}\ta\tb\t1\t200000\t0\t0\tm\tmp3\t0\t0")).unwrap()).collect());
+    let ctx = egui::Context::default();
+    let mut t = 0.0;
+    frame(&mut app, &ctx, t, vec![]);
+    frame(&mut app, &ctx, 0.01, vec![]);
+    drag(&mut app, &ctx, &mut t, pos2(200.0, 600.0), pos2(200.0, 300.0));
+    let rest = |app: &mut App, t: &mut f64, expect: Option<f32>| {
+        for _ in 0..200 {
+            *t += 0.016;
+            frame(app, &ctx, *t, vec![]);
+            if let Some(e) = expect {
+                assert!((app.scrolled - e).abs() < 1.0, "список дёрнулся: {} вместо {e}", app.scrolled);
+            }
+        }
+    };
+    rest(&mut app, &mut t, None);
+    let place = app.scrolled;
+    assert!(place > 200.0);
+    drag(&mut app, &ctx, &mut t, pos2(320.0, 450.0), pos2(80.0, 450.0));
+    assert_eq!(app.tab, Tab::Albums);
+    rest(&mut app, &mut t, None);
+    drag(&mut app, &ctx, &mut t, pos2(60.0, 450.0), pos2(300.0, 450.0));
+    assert_eq!(app.tab, Tab::Tracks);
+    // с первого же кадра въезда и до конца позиция одна и та же
+    rest(&mut app, &mut t, Some(place));
+}

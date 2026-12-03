@@ -17,6 +17,9 @@ struct Core {
     input: Vec<egui::Event>,
     start: Instant,
     down: bool,
+    /// время прошлого кадра и ждали ли мы следующий сразу за ним
+    time: f64,
+    continuous: bool,
 }
 
 static CORE: Mutex<Option<Core>> = Mutex::new(None);
@@ -53,7 +56,7 @@ pub extern "system" fn Java_com_claudemusic_player_Core_init(mut env: JNIEnv, _:
     let dir = string(&mut env, &dir);
     let mut guard = CORE.lock().unwrap_or_else(|e| e.into_inner());
     if guard.is_none() {
-        *guard = Some(Core { app: App::new(dir.into()), ctx: egui::Context::default(), input: vec![], start: Instant::now(), down: false });
+        *guard = Some(Core { app: App::new(dir.into()), ctx: egui::Context::default(), input: vec![], start: Instant::now(), down: false, time: 0.0, continuous: false });
     }
 }
 
@@ -152,9 +155,11 @@ pub extern "system" fn Java_com_claudemusic_player_Core_render(_: JNIEnv, _: JCl
         let Some(painter) = painter.as_mut() else { return -1 };
         let side = painter.max_texture_side();
         let frame = with(|c| {
+            let real = c.start.elapsed().as_secs_f64();
+            c.time = crate::app::frame_time(c.time, real, 1.0 / c.app.rate as f64, c.continuous);
             let mut raw = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w as f32, h as f32) / density)),
-                time: Some(c.start.elapsed().as_secs_f64()),
+                time: Some(c.time),
                 events: std::mem::take(&mut c.input),
                 max_texture_side: Some(side),
                 focused: true,
@@ -167,6 +172,7 @@ pub extern "system" fn Java_com_claudemusic_player_Core_render(_: JNIEnv, _: JCl
             if c.down {
                 delay = 0; // удержание пальца: ждём долгое нажатие
             }
+            c.continuous = delay == 0;
             let prims = ctx.tessellate(out.shapes, out.pixels_per_point);
             let bg = crate::ui::theme(&c.app).bg;
             Some((prims, out.textures_delta, out.pixels_per_point, bg, delay.min(100_000) as i64))
